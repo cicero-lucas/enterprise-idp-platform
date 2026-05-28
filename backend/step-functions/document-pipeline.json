@@ -1,0 +1,126 @@
+{
+  "Comment": "Document Processing Pipeline - Enterprise IDP",
+  "StartAt": "OCR Extraction",
+  "States": {
+    "OCR Extraction": {
+      "Type": "Task",
+      "Resource": "${OcrExtractorLambdaArn}",
+      "TimeoutSeconds": 300,
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "Handle Failure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "Classify Document"
+    },
+    "Classify Document": {
+      "Type": "Task",
+      "Resource": "${ClassifierLambdaArn}",
+      "TimeoutSeconds": 120,
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "Handle Failure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "AI Analysis"
+    },
+    "AI Analysis": {
+      "Type": "Task",
+      "Resource": "${AiAnalyzerLambdaArn}",
+      "TimeoutSeconds": 180,
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "Handle Failure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "Validate Document"
+    },
+    "Validate Document": {
+      "Type": "Task",
+      "Resource": "${ValidatorLambdaArn}",
+      "TimeoutSeconds": 60,
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "Handle Failure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "Next": "Check Validation Result"
+    },
+    "Check Validation Result": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.validation.is_valid",
+          "BooleanEquals": true,
+          "Next": "Enrich and Complete"
+        }
+      ],
+      "Default": "Enrich and Complete"
+    },
+    "Enrich and Complete": {
+      "Type": "Task",
+      "Resource": "${EnrichmentLambdaArn}",
+      "TimeoutSeconds": 60,
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException"],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 2,
+          "BackoffRate": 2
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "Next": "Handle Failure",
+          "ResultPath": "$.error"
+        }
+      ],
+      "End": true
+    },
+    "Handle Failure": {
+      "Type": "Task",
+      "Resource": "${EnrichmentLambdaArn}",
+      "Parameters": {
+        "document_id.$": "$.document_id",
+        "tenant_id.$": "$.tenant_id",
+        "user_id.$": "$.user_id",
+        "status": "FAILED",
+        "error.$": "$.error"
+      },
+      "End": true
+    }
+  }
+}
