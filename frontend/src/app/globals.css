@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #030712;
+  --foreground: #f9fafb;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+/* Amplify UI dark theme overrides */
+[data-amplify-authenticator] {
+  --amplify-colors-background-primary: #111827;
+  --amplify-colors-background-secondary: #1f2937;
+  --amplify-colors-border-primary: #374151;
+  --amplify-colors-font-primary: #f9fafb;
+  --amplify-colors-brand-primary-60: #2563eb;
+  --amplify-colors-brand-primary-80: #1d4ed8;
+  --amplify-colors-brand-primary-100: #1e40af;
+}
+
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: #111827; }
+::-webkit-scrollbar-thumb { background: #374151; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #4b5563; }
