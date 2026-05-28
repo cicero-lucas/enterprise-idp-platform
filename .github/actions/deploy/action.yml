@@ -1,0 +1,48 @@
+name: Deploy to Environment
+description: Deploys infrastructure and application to a given environment
+
+inputs:
+  environment:
+    required: true
+    description: Target environment (dev, staging, prod)
+  aws-role:
+    required: true
+    description: AWS IAM role ARN to assume
+  aws-region:
+    required: true
+    description: AWS region
+
+runs:
+  using: composite
+  steps:
+    - name: Configure AWS credentials
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ inputs.aws-role }}
+        aws-region: ${{ inputs.aws-region }}
+
+    - name: Setup Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: "1.6.0"
+
+    - name: Package Lambda shared layer
+      shell: bash
+      run: |
+        cd backend/shared
+        pip install -r requirements.txt -t layer/python --no-cache-dir
+        mkdir -p layer/python/shared
+        cp -r models repositories services utils layer/python/shared/
+        cp __init__.py layer/python/shared/ 2>/dev/null || true
+        cd layer && zip -r ../layer.zip python/
+
+    - name: Terraform deploy
+      shell: bash
+      working-directory: infrastructure/terraform
+      run: |
+        terraform init -backend-config="key=${{ inputs.environment }}/terraform.tfstate"
+        terraform apply -auto-approve \
+          -var-file=envs/${{ inputs.environment }}/terraform.tfvars \
+          -var="db_password=$DB_PASSWORD"
+      env:
+        DB_PASSWORD: ${{ env.DB_PASSWORD }}

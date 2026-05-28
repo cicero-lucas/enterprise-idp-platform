@@ -1,0 +1,178 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop, staging]
+  pull_request:
+    branches: [main]
+
+env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: enterprise-idp
+  TF_VERSION: 1.6.0
+
+jobs:
+  test-backend:
+    name: Test Backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r backend/shared/requirements-dev.txt
+
+      - name: Run unit tests
+        run: pytest backend/tests/unit -v --cov=backend --cov-report=xml
+
+      - name: Run integration tests
+        run: pytest backend/tests/integration -v
+        env:
+          AWS_DEFAULT_REGION: us-east-1
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          file: coverage.xml
+
+  test-frontend:
+    name: Test Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test -- --coverage
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: 1
+
+      - name: Checkov IaC scan
+        uses: bridgecrewio/checkov-action@master
+        with:
+          directory: infrastructure/terraform
+          framework: terraform
+          soft_fail: true
+
+  deploy-dev:
+    name: Deploy to Dev
+    needs: [test-backend, test-frontend, security-scan]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/develop'
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/deploy
+        with:
+          environment: dev
+          aws-role: ${{ secrets.AWS_ROLE_DEV }}
+          aws-region: ${{ env.AWS_REGION }}
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: [test-backend, test-frontend, security-scan]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/staging'
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/deploy
+        with:
+          environment: staging
+          aws-role: ${{ secrets.AWS_ROLE_STAGING }}
+          aws-region: ${{ env.AWS_REGION }}
+
+  deploy-prod:
+    name: Deploy to Production
+    needs: [test-backend, test-frontend, security-scan]
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    environment: prod
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_PROD }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Package Lambda layer
+        run: |
+          cd backend/shared
+          pip install -r requirements.txt -t layer/python --no-cache-dir
+          cp -r models repositories services utils layer/python/shared/
+          cd layer && zip -r ../layer.zip python/
+          mv ../layer.zip .
+
+      - name: Terraform Init & Apply
+        working-directory: infrastructure/terraform
+        run: |
+          terraform init -backend-config="key=prod/terraform.tfstate"
+          terraform plan -var-file=envs/prod/terraform.tfvars -out=tfplan
+          terraform apply -auto-approve tfplan
+        env:
+          TF_VAR_db_password: ${{ secrets.DB_PASSWORD_PROD }}
+
+      - name: Build & Push Frontend to ECR
+        run: |
+          aws ecr get-login-password | docker login --username AWS --password-stdin ${{ secrets.ECR_REGISTRY }}
+          docker build -t $ECR_REPOSITORY:${{ github.sha }} frontend/
+          docker tag $ECR_REPOSITORY:${{ github.sha }} ${{ secrets.ECR_REGISTRY }}/$ECR_REPOSITORY:latest
+          docker push ${{ secrets.ECR_REGISTRY }}/$ECR_REPOSITORY:${{ github.sha }}
+          docker push ${{ secrets.ECR_REGISTRY }}/$ECR_REPOSITORY:latest
+
+      - name: Blue/Green Deploy ECS
+        run: |
+          aws ecs update-service \
+            --cluster idp-prod \
+            --service idp-frontend \
+            --force-new-deployment \
+            --deployment-configuration "deploymentCircuitBreaker={enable=true,rollback=true}"
+
+      - name: Wait for deployment
+        run: |
+          aws ecs wait services-stable \
+            --cluster idp-prod \
+            --services idp-frontend
+
+      - name: Notify deployment
+        if: always()
+        uses: slackapi/slack-github-action@v1
+        with:
+          payload: |
+            {
+              "text": "Deployment to prod: ${{ job.status }} - ${{ github.sha }}"
+            }
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
